@@ -15,12 +15,25 @@ import dataclasses
 import json
 import sys
 import os
+from pathlib import Path
+from typing import Optional
 
 # Allow `python run_simulation.py` to work from inside the package dir
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
 from kelle_simulator.config import MODELS, HardwareConfig, DEFAULT_HW_CONFIG
 from kelle_simulator.simulator import KelleSimulator
+
+
+DEFAULT_PREDICTOR_MODELS_DIR = Path(
+    "/Users/amoghthodati/Dynamic-Token-Importance-Predictor/data/models")
+
+
+def _resolve_models_dir(arg_value: Optional[str]) -> Path:
+    """Resolve --predictor-models-dir; default to sibling predictor repo."""
+    if arg_value:
+        return Path(arg_value).expanduser().resolve()
+    return DEFAULT_PREDICTOR_MODELS_DIR
 
 
 # -----------------------------------------------------------------------------
@@ -74,7 +87,12 @@ def run(args: argparse.Namespace) -> KelleSimulator:
         weight_prefetch_buffer_bytes=args.weight_prefetch_mb * 1024 * 1024,
     )
 
-    sim = KelleSimulator(model_cfg, hw_cfg)
+    sim = KelleSimulator(
+        model_cfg, hw_cfg,
+        predictor=args.predictor,
+        predictor_models_dir=(_resolve_models_dir(args.predictor_models_dir)
+                              if args.predictor == "learned" else None),
+    )
     sim.simulate(args.prompt, args.generate, verbose=not args.quiet)
     sim.print_summary()
 
@@ -211,20 +229,36 @@ def _compare_titanus(sim: KelleSimulator, model_key: str) -> None:
 def sweep_kv_capacity(model_key: str = "opt-125m",
                       prompt: int = 128,
                       generate: int = 64,
-                      capacities: list = None) -> None:
+                      capacities: list = None,
+                      *,
+                      predictor: str = "heuristic",
+                      predictor_models_dir: Optional[Path] = None,
+                      recent_window: int = 64,
+                      initial_tokens: int = 10,
+                      weight_bits: int = 8,
+                      weight_prefetch_mb: int = 0) -> None:
     """Sweep over KV cache capacities and print a comparison table."""
     if capacities is None:
         capacities = [32, 64, 128, 256, 512]
 
-    model_cfg = MODELS[model_key]
-    print(f"\nKV-cache capacity sweep -- {model_cfg.name}")
+    base_model_cfg = MODELS[model_key]
+    model_cfg = (dataclasses.replace(base_model_cfg, weight_bits=weight_bits)
+                 if weight_bits != base_model_cfg.weight_bits else base_model_cfg)
+    print(f"\nKV-cache capacity sweep -- {model_cfg.name}  predictor={predictor}")
     print(f"{'Capacity':>10}  {'Prefill ms':>10}  {'Decode ms':>10}  "
           f"{'Toks/s':>8}  {'Energy uJ':>10}  {'Evictions':>10}  {'Recomputes':>10}")
     print("-" * 80)
 
     for cap in capacities:
-        hw = HardwareConfig(kv_cache_capacity_tokens=cap)
-        sim = KelleSimulator(model_cfg, hw)
+        hw = HardwareConfig(
+            kv_cache_capacity_tokens=cap,
+            recent_window_tokens=recent_window,
+            initial_tokens_preserved=initial_tokens,
+            weight_prefetch_buffer_bytes=weight_prefetch_mb * 1024 * 1024,
+        )
+        sim = KelleSimulator(model_cfg, hw,
+                             predictor=predictor,
+                             predictor_models_dir=predictor_models_dir)
         sim.simulate(prompt, generate, verbose=False)
         s = sim.stats
         print(f"{cap:>10}  {s.prefill_latency_ms:>10.3f}  {s.decode_latency_ms:>10.3f}  "
@@ -270,6 +304,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--fpga",               action="store_true",
                    help="FPGA mode: INT4 weights + 45 MB prefetch buffer (shortcut for "
                         "--weight-bits 4 --weight-prefetch-mb 45)")
+    p.add_argument("--predictor",          choices=["heuristic", "learned"],
+                   default="heuristic",
+                   help="Token-importance source for AERP head_counts "
+                        "(default: heuristic).")
+    p.add_argument("--predictor-models-dir", type=str, default=None,
+                   help="Path to learned predictor's data/models/. "
+                        "Default: sibling Dynamic-Token-Importance-Predictor repo.")
     return p
 
 
@@ -278,7 +319,16 @@ def main():
     args   = parser.parse_args()
 
     if args.sweep_kv_capacity:
-        sweep_kv_capacity(args.model, args.prompt, args.generate)
+        sweep_kv_capacity(
+            args.model, args.prompt, args.generate,
+            predictor=args.predictor,
+            predictor_models_dir=(_resolve_models_dir(args.predictor_models_dir)
+                                  if args.predictor == "learned" else None),
+            recent_window=args.recent_window,
+            initial_tokens=args.initial_tokens,
+            weight_bits=args.weight_bits,
+            weight_prefetch_mb=args.weight_prefetch_mb,
+        )
         return
 
     run(args)

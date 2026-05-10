@@ -20,7 +20,8 @@ from __future__ import annotations
 import math
 import time
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from pathlib import Path
+from typing import Callable, Dict, List, Optional, Tuple
 from .config import HardwareConfig, ModelConfig
 from .memory import MemoryHierarchy
 from .edram_controller import EDRAMController
@@ -215,7 +216,10 @@ class SimStats:
 # ─────────────────────────────────────────────────────────────────────────────
 
 class KelleSimulator:
-    def __init__(self, model_cfg: ModelConfig, hw_cfg: HardwareConfig):
+    def __init__(self, model_cfg: ModelConfig, hw_cfg: HardwareConfig,
+                 *,
+                 predictor: str = "heuristic",
+                 predictor_models_dir: Optional[Path] = None):
         self.model = model_cfg
         self.hw    = hw_cfg
 
@@ -229,6 +233,22 @@ class KelleSimulator:
 
         self.stats = SimStats()
         self._cycle: int = 0  # global cycle counter
+
+        # Per-head attention-weight source for AERP head_counts updates.
+        # Constructed once; called 144 times per decode step on OPT-125M (12L x 12H).
+        self._predictor_mode: str = predictor
+        self._predictor = None
+        if predictor == "heuristic":
+            self._attn_weight_fn: Callable = _head_attention_weights
+        elif predictor == "learned":
+            from .predictor_adapter import build_learned_fn
+            self._predictor, self._attn_weight_fn = build_learned_fn(
+                n_layers=model_cfg.num_layers,
+                n_heads=model_cfg.num_heads,
+                models_dir=predictor_models_dir,
+            )
+        else:
+            raise ValueError(f"unknown predictor mode: {predictor!r}")
 
     # ── Cycle accounting helper ───────────────────────────────────────────────
 
@@ -406,8 +426,12 @@ class KelleSimulator:
             # enabling AERP to distinguish full-evict vs recompute candidates.
             sorted_tids = sorted(self.aerp._tokens.keys())
             total_evc = 0
+            # CAVEAT (learned predictor): trained on SmolLM 30L x 9H; OPT-125M is 12 x 12.
+            # CAVEAT (learned predictor): trained at recent_window=8; sim default is 64.
+            # CAVEAT (learned predictor): pos extrapolates past ~256 (training max).
+            # CAVEAT (learned predictor): is_sink schema field is parity-only, not load-bearing.
             for head_idx in range(m.num_heads):
-                attn_weights = _head_attention_weights(
+                attn_weights = self._attn_weight_fn(
                     sorted_tids, layer, head_idx,
                     self.hw.initial_tokens_preserved,
                     self.hw.recent_window_tokens,
