@@ -430,6 +430,10 @@ class KelleSimulator:
             # CAVEAT (learned predictor): trained at recent_window=8; sim default is 64.
             # CAVEAT (learned predictor): pos extrapolates past ~256 (training max).
             # CAVEAT (learned predictor): is_sink schema field is parity-only, not load-bearing.
+            # CAVEAT (learned predictor): MLP runs on host CPU (~12 ms/step at OPT-125M);
+            #   only 1 cycle/layer is charged below for the evictor. The simulator treats
+            #   the predictor as an oracle. A real chip needs an on-die MLP block with
+            #   its own area/power/latency budget; that cost is not in this model.
             for head_idx in range(m.num_heads):
                 attn_weights = self._attn_weight_fn(
                     sorted_tids, layer, head_idx,

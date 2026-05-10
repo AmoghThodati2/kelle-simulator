@@ -2,8 +2,26 @@
 compare_predictors.py -- run --sweep-kv-capacity in heuristic and learned
 modes and emit a side-by-side table plus a decision footer.
 
-Decision metric: smallest N' at which learned eviction_events <= heuristic
-eviction_events at N'=128.
+Decision metric: smallest N' at which learned decode_ms <= heuristic
+decode_ms at N'=128 (primary). energy_uJ at the matching N' reported as
+a secondary check; eviction_events kept in the table for context.
+
+What this comparison IS: a within-simulator apples-to-apples cost
+comparison. Both modes go through the same _decode_step path; the
+only differences are the per-head attention-weight callback and the
+KV-cache capacity. decode_ms charges all RSA / SFU / eDRAM / DRAM /
+refresh / recompute cycles.
+
+What this comparison is NOT: a deployment cost. The learned predictor
+runs on the host CPU in this Python prototype (~12 ms/step, 144 calls
+x ~82 us at OPT-125M) and the simulator charges ZERO cycles for it.
+A real chip needs an on-die MLP inference block with its own area/
+power/latency budget; that cost is not in the model. Treat any
+'learned wins' result as 'on Kelle assuming an oracle predictor'.
+
+Restrictions: results above are for OPT-125M, prompt 128, generate 64.
+The predictor was trained on SmolLM 30Lx9H (caveat 1 in simulator.py)
+so the rel_layer/rel_head features see a different distribution here.
 
 Usage:
   python scripts/compare_predictors.py
@@ -133,6 +151,10 @@ def _print_footer(heur: Dict[int, Dict],
         print(f"  at N'={winner}: eviction_events heur/learned = "
               f"{h['eviction_events']} / {l['eviction_events']}  "
               f"(reported for context; not the decision metric)")
+    print()
+    print("  Caveat: predictor compute is not charged into decode_ms. "
+          "Treat any 'learned wins' result as 'on Kelle with an oracle "
+          "predictor'. See module docstring.")
 
 
 def build_parser() -> argparse.ArgumentParser:
