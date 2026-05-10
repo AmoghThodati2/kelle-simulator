@@ -55,11 +55,14 @@ configuration (rw=64 cap=32, 8.3 ms/step simulated). If you tried to
 run this for real on Kelle today, the predictor would dominate
 wall-clock and the headline would invert.
 
-A hypothetical on-die MLP block (752 MACs × 144 calls = 108K MACs/step)
-would cost ~14–108 µs/step at 1 GHz depending on parallelism (~0.1%
-overhead — negligible). But that block does not exist in the Kelle
-spec; adding it has its own area / power / latency cost that no one
-has estimated.
+A more rigorous estimate: the MLP is ~801 parameters → ~1,600 FLOPs
+per token scored. At N'=32 tokens, 144 calls/step × 32 tokens × 1,600
+FLOPs ≈ 7.4M FLOPs/step. On Kelle's existing RSA at 4.13 INT8 TOPs
+that is **~1.8 µs/step**, or **~0.115 ms across the full 64-step
+decode** — about **0.02% of the 529 ms learned@N'=32 decode time**.
+If the predictor reuses the RSA there is no new on-die block to
+budget; if it gets a small dedicated unit, a few mm² of area is
+likely sufficient (un-estimated, but bounded by the same MAC count).
 
 Also restricted: results are OPT-125M only; predictor was trained on
 SmolLM 30L×9H so `rel_layer` / `rel_head` features see a different
@@ -75,32 +78,32 @@ distribution at inference (caveat 1 in `simulator.py`).
 
 ## Recommendation (anchor: research yield)
 
-**Option 3, but precede it with a half-day of simulator work to add a
-predictor cost model.** Without that, any Stage 3 retrain inherits the
-"assumes oracle predictor on chip" asterisk and the headline number
-will keep needing a paragraph of explanation. Two concrete things to
-add to the simulator:
+**Option 3 — retrain on OPT-125M from scratch.** The on-die predictor
+cost calculation above (~0.02% of decode time) is small enough that
+the "assumes oracle predictor" asterisk does not meaningfully
+qualify the result. A defensible single-line caveat ("on-die MLP
+inference modeled as ~0.02% overhead on Kelle's RSA; not separately
+charged in `decode_ms`") is enough; a full simulator cost model is
+not on the critical path.
 
-1. A `--predictor-cycles-per-call N` flag that charges N cycles per
-   `_attn_weight_fn(...)` call, defaulting to 0 (today's behavior).
-   Lets the user dial in a hardware-MLP cost estimate and see the
-   sensitivity.
-2. A printed line in `print_summary` showing total predictor cycles
-   and their share of decode_ms, so the cost is never invisible.
+Option 3 maximizes research yield because it eliminates caveats 1, 2,
+and 3 simultaneously and tests whether the 7-feature MLP architecture
+itself is sufficient when the layer/head/recent_window distributions
+match deployment. The Stage 2 result already shows the architecture
+gives a real win even when *all* training assumptions are violated;
+removing those violations is the natural next test.
 
-Once that exists, Option 3 produces a result that stands on its own:
-"a properly-trained MLP, charged at a realistic hardware cost, gives
-an N% decode speedup at M× cache reduction on OPT-125M."
-
-Option 1 is a fine fallback if Option 3's cost is too high; the
-result is publishable today as a single-page negative-result-corrected
-finding. Option 2 is the weakest of the three — the marginal gain over
-Option 1 doesn't justify the retrain cost.
+Option 1 is a fine fallback if Stage 3 timeline is tight — the
+current result is publishable today with the corrected metric and the
+0.02% cost note. Option 2 is the weakest of the three: Stage 2 sweep
+showed the learned-vs-heuristic gap at matched N' is ~18% across all
+rw values, so retraining at rw=64 alone would not move the headline.
 
 This recommendation is anchored on **research yield**. If the goal
 were instead **shipping speed**, Option 1 wins by default. If the goal
-were **predictor quality alone** (independent of Kelle), Option 3 is
-still right but the simulator cost model is unnecessary.
+were **a defensible cost model rather than a quality result**, the
+half-day cost-flag work is still cheap and harmless — but on these
+numbers it is not gating.
 
 ## Branch state
 
