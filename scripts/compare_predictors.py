@@ -40,9 +40,13 @@ def _run_one(model_key: str,
              prompt: int,
              generate: int,
              predictor: str,
-             models_dir: Optional[Path]) -> Dict:
+             models_dir: Optional[Path],
+             recent_window: int = 64) -> Dict:
     model_cfg = MODELS[model_key]
-    hw = HardwareConfig(kv_cache_capacity_tokens=cap)
+    hw = HardwareConfig(
+        kv_cache_capacity_tokens=cap,
+        recent_window_tokens=recent_window,
+    )
     t0 = time.perf_counter()
     sim = KelleSimulator(model_cfg, hw,
                          predictor=predictor,
@@ -52,6 +56,7 @@ def _run_one(model_key: str,
     s = sim.stats
     return {
         "capacity": cap,
+        "recent_window":    recent_window,
         "eviction_events":  s.eviction_events,
         "recompute_events": s.recompute_events,
         "decode_ms":        s.decode_latency_ms,
@@ -122,6 +127,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--generate", type=int, default=64)
     p.add_argument("--predictor-models-dir", type=str, default=None,
                    help=f"Default: {DEFAULT_PREDICTOR_MODELS_DIR}")
+    p.add_argument("--recent-window", type=int, default=64,
+                   help="Recent-token window size (default: 64).")
     p.add_argument("--json-out", type=str, default=None)
     p.add_argument("--quiet",   action="store_true",
                    help="Suppress per-run progress lines.")
@@ -139,7 +146,7 @@ def main() -> None:
         if not args.quiet:
             print(f"[heuristic] cap={cap} ...", flush=True)
         heur[cap] = _run_one(args.model, cap, args.prompt, args.generate,
-                             "heuristic", None)
+                             "heuristic", None, args.recent_window)
         if not args.quiet:
             print(f"  -> evictions={heur[cap]['eviction_events']}  "
                   f"decode_ms={heur[cap]['decode_ms']:.2f}  "
@@ -149,7 +156,7 @@ def main() -> None:
         if not args.quiet:
             print(f"[learned]   cap={cap} ...", flush=True)
         learn[cap] = _run_one(args.model, cap, args.prompt, args.generate,
-                              "learned", models_dir)
+                              "learned", models_dir, args.recent_window)
         if not args.quiet:
             print(f"  -> evictions={learn[cap]['eviction_events']}  "
                   f"decode_ms={learn[cap]['decode_ms']:.2f}  "
@@ -165,6 +172,7 @@ def main() -> None:
                 "model": args.model,
                 "prompt": args.prompt,
                 "generate": args.generate,
+                "recent_window": args.recent_window,
                 "capacities": CAPACITIES,
                 "predictor_models_dir": str(models_dir),
                 "heuristic": heur,
