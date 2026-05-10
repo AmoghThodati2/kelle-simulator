@@ -84,38 +84,55 @@ def _print_table(heur: Dict[int, Dict], learn: Dict[int, Dict]) -> None:
 
 
 def _decide(heur: Dict[int, Dict], learn: Dict[int, Dict]) -> Dict:
-    baseline = heur[128]["eviction_events"]
+    """
+    Primary metric: decode_ms vs heur@N'=128 (the original Stage 2 baseline).
+    Secondary metric: energy_uJ vs the same baseline.
+
+    Returns the smallest N' for which learned decode_ms <= heur@128 decode_ms,
+    and reports the energy_uJ ratio at that N' as a secondary check.
+    """
+    baseline_decode = heur[128]["decode_ms"]
+    baseline_energy = heur[128]["energy_uj"]
     winner: Optional[int] = None
     for cap in sorted(CAPACITIES):
-        if learn[cap]["eviction_events"] <= baseline:
+        if learn[cap]["decode_ms"] <= baseline_decode:
             winner = cap
             break
-    return {"baseline_evictions_at_128": baseline, "smallest_match_or_beat": winner}
+    return {
+        "baseline_decode_ms_at_128":  baseline_decode,
+        "baseline_energy_uj_at_128":  baseline_energy,
+        "smallest_match_or_beat":     winner,
+    }
 
 
 def _print_footer(heur: Dict[int, Dict],
                   learn: Dict[int, Dict],
                   decision: Dict) -> None:
-    baseline = decision["baseline_evictions_at_128"]
+    bd = decision["baseline_decode_ms_at_128"]
+    be = decision["baseline_energy_uj_at_128"]
     winner = decision["smallest_match_or_beat"]
     print()
-    print(f"Decision metric: eviction_events")
-    print(f"  heuristic@128 baseline = {baseline}")
+    print(f"Decision metric: decode_ms (primary) + energy_uJ (secondary)")
+    print(f"  heuristic@128 baseline: decode_ms={bd:.3f}  energy_uJ={be:.2f}")
     if winner is None:
-        print(f"  learned: NO break-even within {CAPACITIES} "
-              f"(min learned evictions = "
-              f"{min(learn[c]['eviction_events'] for c in CAPACITIES)})")
+        min_dec = min(learn[c]['decode_ms'] for c in CAPACITIES)
+        min_dec_cap = min(CAPACITIES,
+                          key=lambda c: learn[c]['decode_ms'])
+        print(f"  learned: NO N' in {CAPACITIES} matches heur@128 decode "
+              f"(min learned decode_ms = {min_dec:.3f} at N'={min_dec_cap})")
     else:
         l = learn[winner]
         h = heur[winner]
-        print(f"  learned: smallest N' with evictions <= {baseline}: {winner}  "
-              f"(learned evictions = {l['eviction_events']})")
-        print(f"  at N'={winner}: decode_ms heur/learned = "
-              f"{h['decode_ms']:.3f} / {l['decode_ms']:.3f}  "
-              f"({l['decode_ms']/h['decode_ms']:.2f}x)")
+        print(f"  learned: smallest N' with decode_ms <= {bd:.3f}: {winner}  "
+              f"(learned decode_ms = {l['decode_ms']:.3f}, "
+              f"{l['decode_ms']/bd:.2f}x baseline)")
         print(f"  at N'={winner}: energy_uJ heur/learned = "
               f"{h['energy_uj']:.2f} / {l['energy_uj']:.2f}  "
-              f"({l['energy_uj']/h['energy_uj']:.2f}x)")
+              f"({l['energy_uj']/h['energy_uj']:.2f}x same-N), "
+              f"learned/baseline = {l['energy_uj']/be:.2f}x")
+        print(f"  at N'={winner}: eviction_events heur/learned = "
+              f"{h['eviction_events']} / {l['eviction_events']}  "
+              f"(reported for context; not the decision metric)")
 
 
 def build_parser() -> argparse.ArgumentParser:
